@@ -109,6 +109,8 @@ subject needs all four, unless it is ignored.
 | `101` | A repo in the config could not be reached |
 | `102` | The first host in the chain did not answer |
 | `103` | A repo could not be cloned |
+| `104` | The deploy failed on at least one host |
+| `105` | The report failed on at least one host |
 | `501` | Local error cleaning up the scratch clones |
 
 `1XX` is a network error, `5XX` a local one.
@@ -135,8 +137,12 @@ Early stage. What works today:
 - Config loading, defaulting and validation
 - Repo and host reachability checks
 - Cloning to scratch space
-- Deploying over rsync through an arbitrary jump chain
+- Deploying over rsync through an arbitrary jump chain. Files belong to the
+  user logged in as, and existing directories keep their owner and permissions
+- `report` mode: lists the files on every host that differ from the repo, by
+  content and executable bit, without changing anything. rsync has to be
+  installed on the hosts, and differences do not make the run fail
 
 Not implemented: `scp` as a transfer method (`method: scp` validates but always
-rsyncs), the `report` mode, and the `sync` mode — `internal/sync` has the diffing
+rsyncs) and the `sync` mode — `internal/sync` has the diffing
 and backup halves but nothing reaches a subject's remote tree to compare against.

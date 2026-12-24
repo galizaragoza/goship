@@ -1,18 +1,17 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"goship/internal/check"
 	"goship/internal/config"
 	"goship/internal/fetch"
 	"goship/internal/out"
-	"goship/internal/remote"
+	"goship/internal/report"
 	"goship/internal/ship"
 )
 
-const report string = "./goship.report"
+const reportPath string = "./goship.report"
 
 // cleanup removes whatever the run has created so far. It is replaced once
 // there are cloned repos to remove, and fail invokes it on every exit path.
@@ -89,14 +88,15 @@ func main() {
 
 	switch cfg.Mode {
 	case "report":
-		out := remote.All(cfg, "whoami")
-		fmt.Println(out)
+		if err := report.All(cfg, downRepos); err != nil {
+			fail(105, "error reporting on the hosts: %v", err)
+		}
 
 	case "sync":
 
 	case "ship":
 		if err := ship.All(cfg, downRepos); err != nil {
-			out.Error("error deploying directories: %v", err)
+			fail(104, "error deploying directories: %v", err)
 		}
 	}
 }

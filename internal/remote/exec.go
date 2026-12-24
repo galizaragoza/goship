@@ -2,58 +2,87 @@ package remote
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"net"
+	"os"
+	"os/exec"
+	"strings"
 
 	"goship/internal/config"
+	"goship/internal/out"
 
-	"golang.org/x/crypto/ssh"
+	"golang.org/x/sync/errgroup"
 )
 
+// MaxParallel caps simultaneous connections. By default sshd starts dropping
+// unauthenticated ones at 10 (MaxStartups), and an ignored master carries all
+// of them.
+const MaxParallel = 8
+
+// All runs cmd on the master and each of its subjects, leaving out the ignored
+// ones, and prints what every host answered in the order the config lists them.
+// A host that fails does not stop the others: every failure is returned.
 func All(cfg *config.Config, cmd string) error {
-	master := cfg.Master
-	for j := range master.Subjects {
-		fmt.Println(master.Creds) // DEBUG PURPOSE
-		subject := master.Subjects[j]
-		out, err := Exec(subject.Name, subject.IP.String(), subject.Port,
-			master.Creds, cmd)
-		if err != nil {
-			return err
-		}
-		fmt.Println(out)
+	out.Section("Running " + cmd)
+
+	path, err := HopFile(cfg)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer os.Remove(path)
+
+	type target struct{ name, alias string }
+	var targets []target
+	master := &cfg.Master
+	if !master.Ignore {
+		targets = append(targets, target{master.Name, MasterAlias})
+	}
+	for i := range master.Subjects {
+		if subject := &master.Subjects[i]; !subject.Ignore {
+			targets = append(targets, target{subject.Name, SubjectAlias(i)})
+		}
+	}
+
+	answers := make([]string, len(targets))
+	errs := make([]error, len(targets))
+	var g errgroup.Group
+	g.SetLimit(MaxParallel)
+	for i, t := range targets {
+		g.Go(func() error {
+			answer, err := Exec(path, t.alias, cmd)
+			if err != nil {
+				errs[i] = fmt.Errorf("running %q on %s: %w", cmd, t.name, err)
+			}
+			answers[i] = answer
+			return nil
+		})
+	}
+	g.Wait()
+
+	for i, t := range targets {
+		if errs[i] == nil {
+			out.Item("%s: %s", t.name, answers[i])
+		}
+	}
+	return errors.Join(errs...)
 }
 
-func Exec(user string, addr string, port string, keyPath string, cmd string) (string, error) {
-	key, err := ssh.ParsePrivateKey([]byte(keyPath))
-	if err != nil {
+// Exec runs cmd on the machine known as alias in the ssh config at path, as
+// written by HopFile, and returns its trimmed stdout. On failure the error
+// carries whatever was written to stderr.
+//
+// It goes through the system's ssh, like rsync does, so jumps, keys and known
+// hosts behave exactly as they do in a deploy.
+func Exec(path, alias, cmd string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	c := exec.Command("ssh", "-F", path, "-o", "ConnectTimeout=10", alias, cmd)
+	c.Stdout = &stdout
+	c.Stderr = &stderr
+	if err := c.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", fmt.Errorf("%w: %s", err, msg)
+		}
 		return "", err
 	}
-
-	config := &ssh.ClientConfig{
-		User: user,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
-	}
-
-	client, err := ssh.Dial("tcp", net.JoinHostPort(addr, port), config)
-	if err != nil {
-		return "", err
-	}
-	defer client.Close()
-
-	session, err := client.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer session.Close()
-
-	var b bytes.Buffer
-
-	session.Stdout = &b
-	if err := session.Run("whoami"); err != nil {
-		return "", nil
-	}
-	fmt.Println(b.String())
-	return "", nil
+	return strings.TrimSpace(stdout.String()), nil
 }

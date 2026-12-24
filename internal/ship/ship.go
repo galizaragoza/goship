@@ -2,6 +2,7 @@
 package ship
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -42,26 +43,28 @@ func All(cfg *config.Config, downRepos map[string]string) error {
 	}
 	out.Item("Master already deployed")
 
-	g := new(errgroup.Group)
+	// Each subject records its own error instead of returning it, so one bad
+	// host neither stops the others nor hides their failures.
+	errs := make([]error, len(master.Subjects))
+	var g errgroup.Group
+	g.SetLimit(remote.MaxParallel)
 
 	for j := range master.Subjects {
-
 		subject := &master.Subjects[j]
 		if subject.Ignore {
 			out.Item("Not deploying to %s, ignored in the configuration", subject.Name)
 			continue
 		}
 		g.Go(func() error {
-			if err := rsyncTo(&subject.Host, remote.SubjectAlias(j), shell, downRepos); err != nil {
-				return err
-			} else {
+			if errs[j] = rsyncTo(&subject.Host, remote.SubjectAlias(j), shell, downRepos); errs[j] == nil {
 				out.Item("Host %d out of %d", j+1, len(master.Subjects))
 			}
-			return err
+			return nil
 		})
-		if err := g.Wait(); err != nil {
-			return err
-		}
+	}
+	g.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	out.Result("Successfully shipped the repo to every host")
 	return nil
@@ -77,9 +80,22 @@ func rsyncTo(h *config.Host, alias, shell string, downRepos map[string]string) e
 	}
 
 	clt := rsync.Client{
-		Archive:  true,
+		// Not Archive: it would also copy the owner, group and permissions of
+		// the local clone, handing h.Dir to whoever has this machine's user id
+		// and closing it to everyone else, as the clone is a private temp dir.
 		Compress: true,
 		// Verbose:     true,
+		Exclude: []string{".git"},
+		Options: []string{
+			"--recursive", "--links",
+			// By content, as the report does: every clone is new, so its
+			// timestamps say nothing about what changed.
+			"--checksum",
+			// The one permission git tracks.
+			"--executability",
+			// Only for what is new on the host, and still subject to its umask.
+			"--chmod=a+rX",
+		},
 		RemoteShell: shell,
 		// The alias carries the address, the user and the way in, so rsync
 		// only has to name it. It also keeps IPv6 literals out of rsync's
